@@ -64,3 +64,4 @@ Desktop.ini
 .env
 .env.*
 *.local
+.creds/

@@ -24,11 +24,14 @@ public class AssessmentController {
 
     AssessmentServiceV5 assessmentServiceV5;
 
-    public AssessmentController(AssessmentService assessmentService, AssessmentServiceV2 assessmentServiceV2, AssessmentServiceV4 assessmentServiceV4, AssessmentServiceV5 assessmentServiceV5) {
+    AIAssessmentEvaluationService aiAssessmentEvaluationService;
+
+    public AssessmentController(AssessmentService assessmentService, AssessmentServiceV2 assessmentServiceV2, AssessmentServiceV4 assessmentServiceV4, AssessmentServiceV5 assessmentServiceV5, AIAssessmentEvaluationService aiAssessmentEvaluationService) {
         this.assessmentService = assessmentService;
         this.assessmentServiceV2 = assessmentServiceV2;
         this.assessmentServiceV4 = assessmentServiceV4;
         this.assessmentServiceV5 = assessmentServiceV5;
+        this.aiAssessmentEvaluationService = aiAssessmentEvaluationService;
     }
 
     @PostMapping("/v2/user/{userId}/assessment/submit")
@@ -285,5 +288,12 @@ public class AssessmentController {
         boolean edit = !StringUtils.isEmpty(editMode) && Boolean.parseBoolean(editMode);
         SBApiResponse readResponse = assessmentServiceV4.retakeAssessmentByUserId(assessmentIdentifier, userId, edit, null);
         return new ResponseEntity<>(readResponse, readResponse.getResponseCode());
+    }
+
+    @PostMapping("/v1/assessment/evaluate")
+    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@Valid @RequestBody Map<String, Object> requestBody,
+                                                                  @RequestHeader("x-authenticated-user-token") String authUserToken) {
+        SBApiResponse response = aiAssessmentEvaluationService.evaluateAssessmentAnswer(requestBody, authUserToken);
+        return new ResponseEntity<>(response, response.getResponseCode());
     }
 }
