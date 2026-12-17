@@ -1092,6 +1092,22 @@ public class CbExtAssessmentServerProperties {
     @Value("${progress.api.update.fail.completion.percentage}")
     private int progressUpdateFailCompletionPercentage;
 
+    // AI assessment evaluation 
+    @Value("${gemini.credential.path:}")
+    private String geminiCredentialPath;
+
+    @Value("${project.id}")
+    private String geminiProjectId;
+
+    @Value("${project.location}")
+    private String geminiLocation;
+
+    @Value("${gemini.model}")
+    private String geminiModel;
+
+    @Value("${gemini.vertexai:true}")
+    private boolean geminiVertexAi;
+
     public String getStateLearningInsightsRedisKeyMapping() {
         return stateLearningInsightsRedisKeyMapping;
     }

@@ -1394,6 +1394,22 @@ public class Constants {
     public static final String TABLE_USER_ASSESSMENT_FAILED_AUDIT = "user_assessment_failed_audit";
     public static final String CURRENT_SCORE = "currentScore";
 
+    // ---- AI assessment evaluation ----
+    public static final String API_AI_ASSESSMENT_EVALUATE = "api.assessment.ai.evaluate";
+    public static final String AI_QUESTION_TYPE = "questionType";
+    public static final String EXPECTED_ANSWER = "expectedAnswer";
+    public static final String USER_ANSWER = "userAnswer";
+    public static final String EVALUATION_CRITERIA = "evaluationCriteria";
+    public static final String WEIGHT = "weight";
+    public static final String MAX_MARKS = "maxMarks";
+    public static final String OPEN_TEXT = "open-text";
+    public static final String AI_UNAUTHORIZED = "UNAUTHORIZED";
+    public static final String INVALID_INPUT = "INVALID_INPUT";
+    public static final String LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED";
+    public static final String LLM_ERROR = "LLM_ERROR";
+    public static final String INVALID_LLM_OUTPUT = "INVALID_LLM_OUTPUT";
+    public static final String UNEXPECTED_ERROR = "UNEXPECTED_ERROR";
+
     private Constants() {
         throw new IllegalStateException("Utility class");
     }

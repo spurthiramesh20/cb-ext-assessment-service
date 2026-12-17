@@ -19,13 +19,13 @@ import com.google.genai.types.Schema;
 import com.google.genai.types.Type;
 import com.igot.cb.common.model.SBApiResponse;
 import com.igot.cb.common.util.AccessTokenValidator;
+import com.igot.cb.common.util.CbExtAssessmentServerProperties;
 import com.igot.cb.common.util.Constants;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -51,29 +51,6 @@ import static com.igot.cb.common.util.ProjectUtil.updateErrorDetails;
 public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluationService {
 
     private static final Logger logger = LoggerFactory.getLogger(AIAssessmentEvaluationServiceImpl.class);
-
-    private static final String API_AI_EVALUATE = "api.assessment.ai.evaluate";
-
-    // Request body fields
-    private static final String QUESTION_TYPE_KEY = "questionType";
-    private static final String QUESTION_KEY = "question";
-    private static final String EXPECTED_ANSWER_KEY = "expectedAnswer";
-    private static final String USER_ANSWER_KEY = "userAnswer";
-    private static final String EVALUATION_CRITERIA_KEY = "evaluationCriteria";
-    private static final String CRITERION_NAME_KEY = "name";
-    private static final String CRITERION_WEIGHT_KEY = "weight";
-    private static final String MAX_MARKS_KEY = "maxMarks";
-
-    // Supported question types
-    private static final String OPEN_TEXT = "open-text";
-
-    // Error types
-    private static final String UNAUTHORIZED = "UNAUTHORIZED";
-    private static final String INVALID_INPUT = "INVALID_INPUT";
-    private static final String LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED";
-    private static final String LLM_ERROR = "LLM_ERROR";
-    private static final String INVALID_LLM_OUTPUT = "INVALID_LLM_OUTPUT";
-    private static final String UNEXPECTED_ERROR = "UNEXPECTED_ERROR";
 
     // Gemini call settings
     private static final int GEMINI_TIMEOUT_MS = 60_000;
@@ -106,28 +83,16 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     private final ObjectMapper mapper;
     private final AccessTokenValidator accessTokenValidator;
-
-    @Value("${gemini.credential.path:}")
-    private String credentialsPath;
-
-    @Value("${project.id}")
-    private String projectId;
-
-    @Value("${project.location}")
-    private String location;
-
-    @Value("${gemini.model}")
-    private String model;
-
-    @Value("${gemini.vertexai:true}")
-    private boolean vertexAi;
+    private final CbExtAssessmentServerProperties serverProperties;
 
     private Client geminiClient;
     private PromptTemplate openTextPrompt;
 
-    public AIAssessmentEvaluationServiceImpl(ObjectMapper mapper, AccessTokenValidator accessTokenValidator) {
+    public AIAssessmentEvaluationServiceImpl(ObjectMapper mapper, AccessTokenValidator accessTokenValidator,
+                                             CbExtAssessmentServerProperties serverProperties) {
         this.mapper = mapper;
         this.accessTokenValidator = accessTokenValidator;
+        this.serverProperties = serverProperties;
     }
 
     /** Prepares the Gemini client and loads the prompts once at startup. */
@@ -148,20 +113,21 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     /** Checks the token, evaluates the answer and wraps the result or the error in the response. */
     @Override
     public SBApiResponse evaluateAssessmentAnswer(Map<String, Object> requestBody, String authUserToken) {
-        SBApiResponse response = createDefaultResponse(API_AI_EVALUATE);
+        SBApiResponse response = createDefaultResponse(Constants.API_AI_ASSESSMENT_EVALUATE);
         try {
             validateAuthToken(authUserToken);
             response.setResult(evaluateByQuestionType(requestBody));
         } catch (EvaluationException e) {
             logger.warn("AI evaluation failed. questionType: {}, errorType: {}, message: {}",
-                    requestBody.get(QUESTION_TYPE_KEY), e.errorType, e.getMessage());
+                    requestBody.get(Constants.AI_QUESTION_TYPE), e.errorType, e.getMessage());
             // 400 for caller errors, 502 for Gemini errors
-            boolean clientError = UNAUTHORIZED.equals(e.errorType) || INVALID_INPUT.equals(e.errorType);
+            boolean clientError = Constants.AI_UNAUTHORIZED.equals(e.errorType) || Constants.INVALID_INPUT.equals(e.errorType);
             HttpStatus status = clientError ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY;
-            setError(response, e.errorType, e.getMessage(), status);
+            String message = clientError ? e.getMessage() : "AI evaluation service is unavailable";
+            setError(response, e.errorType, message, status);
         } catch (Exception e) {
-            logger.error("AI evaluation failed unexpectedly. questionType: {}", requestBody.get(QUESTION_TYPE_KEY), e);
-            setError(response, UNEXPECTED_ERROR, "AI evaluation failed", HttpStatus.INTERNAL_SERVER_ERROR);
+            logger.error("AI evaluation failed unexpectedly. questionType: {}", requestBody.get(Constants.AI_QUESTION_TYPE), e);
+            setError(response, Constants.UNEXPECTED_ERROR, "AI evaluation failed", HttpStatus.INTERNAL_SERVER_ERROR);
         }
         return response;
     }
@@ -169,23 +135,23 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     /** Rejects the request when the token does not belong to a user. */
     private void validateAuthToken(String authUserToken) {
         if (StringUtils.isBlank(accessTokenValidator.fetchUserIdFromAccessToken(authUserToken))) {
-            throw new EvaluationException(UNAUTHORIZED, Constants.USER_ID_DOESNT_EXIST);
+            throw new EvaluationException(Constants.AI_UNAUTHORIZED, Constants.USER_ID_DOESNT_EXIST);
         }
     }
 
     /** Routes the answer to its question type's evaluator and builds the result. */
     private Map<String, Object> evaluateByQuestionType(Map<String, Object> requestBody) {
-        String questionType = readText(requestBody, QUESTION_TYPE_KEY);
+        String questionType = readText(requestBody, Constants.AI_QUESTION_TYPE);
         if (StringUtils.isBlank(questionType)) {
-            throw new EvaluationException(INVALID_INPUT, "questionType is required");
+            throw new EvaluationException(Constants.INVALID_INPUT, "questionType is required");
         }
         String type = questionType.strip().toLowerCase(Locale.ROOT);
         Map<String, Object> evaluation = switch (type) {
-            case OPEN_TEXT -> evaluateOpenText(requestBody);
-            default -> throw new EvaluationException(INVALID_INPUT, "Unsupported questionType: " + type);
+            case Constants.OPEN_TEXT -> evaluateOpenText(requestBody);
+            default -> throw new EvaluationException(Constants.INVALID_INPUT, "Unsupported questionType: " + type);
         };
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("questionType", type);
+        result.put(Constants.AI_QUESTION_TYPE, type);
         result.put("evaluated", evaluation != null);
         if (evaluation != null) {
             result.put("evaluation", evaluation);
@@ -197,7 +163,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     private String readText(Map<String, Object> requestBody, String key) {
         Object value = requestBody.get(key);
         if (value != null && !(value instanceof String)) {
-            throw new EvaluationException(INVALID_INPUT, key + " must be text");
+            throw new EvaluationException(Constants.INVALID_INPUT, key + " must be text");
         }
         return (String) value;
     }
@@ -206,15 +172,15 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     /** Evaluates an open-text answer; returns null for a blank answer, which is not evaluated. */
     private Map<String, Object> evaluateOpenText(Map<String, Object> requestBody) {
-        String question = readText(requestBody, QUESTION_KEY);
-        String expectedAnswer = readText(requestBody, EXPECTED_ANSWER_KEY);
-        String userAnswer = readText(requestBody, USER_ANSWER_KEY);
+        String question = readText(requestBody, Constants.QUESTION);
+        String expectedAnswer = readText(requestBody, Constants.EXPECTED_ANSWER);
+        String userAnswer = readText(requestBody, Constants.USER_ANSWER);
         if (StringUtils.isAnyBlank(question, expectedAnswer)) {
-            throw new EvaluationException(INVALID_INPUT, "question and expectedAnswer are required");
+            throw new EvaluationException(Constants.INVALID_INPUT, "question and expectedAnswer are required");
         }
         // Validated before the blank-answer check, so a bad setup is caught even when the answer is empty
-        Map<String, Integer> weights = readEvaluationCriteria(requestBody.get(EVALUATION_CRITERIA_KEY));
-        Number maxMarks = readMaxMarks(requestBody.get(MAX_MARKS_KEY));
+        Map<String, Integer> weights = readEvaluationCriteria(requestBody.get(Constants.EVALUATION_CRITERIA));
+        Number maxMarks = readMaxMarks(requestBody.get(Constants.MAX_MARKS));
         if (StringUtils.isBlank(userAnswer)) {
             return null;
         }
@@ -227,29 +193,29 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     /** Reads the creator's criteria and weights, in the creator's order; the weights must add up to 100. */
     private Map<String, Integer> readEvaluationCriteria(Object value) {
         if (!(value instanceof List<?> items) || items.isEmpty()) {
-            throw new EvaluationException(INVALID_INPUT, EVALUATION_CRITERIA_KEY + " must be a non-empty list");
+            throw new EvaluationException(Constants.INVALID_INPUT, Constants.EVALUATION_CRITERIA + " must be a non-empty list");
         }
         Map<String, Integer> weights = new LinkedHashMap<>();
         long totalWeight = 0;
         for (Object item : items) {
             if (!(item instanceof Map<?, ?> criterion)) {
-                throw new EvaluationException(INVALID_INPUT, "Each " + EVALUATION_CRITERIA_KEY + " item must have a name and a weight");
+                throw new EvaluationException(Constants.INVALID_INPUT, "Each " + Constants.EVALUATION_CRITERIA + " item must have a name and a weight");
             }
-            Object name = criterion.get(CRITERION_NAME_KEY);
+            Object name = criterion.get(Constants.NAME);
             if (!(name instanceof String criterionName) || !OPEN_TEXT_CRITERIA.contains(criterionName)) {
-                throw new EvaluationException(INVALID_INPUT, "Unknown criterion name: " + name + ". Allowed: " + OPEN_TEXT_CRITERIA);
+                throw new EvaluationException(Constants.INVALID_INPUT, "Unknown criterion name: " + name + ". Allowed: " + OPEN_TEXT_CRITERIA);
             }
             if (weights.containsKey(criterionName)) {
-                throw new EvaluationException(INVALID_INPUT, "Criterion " + criterionName + " is listed more than once");
+                throw new EvaluationException(Constants.INVALID_INPUT, "Criterion " + criterionName + " is listed more than once");
             }
-            if (!(criterion.get(CRITERION_WEIGHT_KEY) instanceof Integer weight) || weight <= 0) {
-                throw new EvaluationException(INVALID_INPUT, "Weight of " + criterionName + " must be a whole number greater than 0");
+            if (!(criterion.get(Constants.WEIGHT) instanceof Integer weight) || weight <= 0) {
+                throw new EvaluationException(Constants.INVALID_INPUT, "Weight of " + criterionName + " must be a whole number greater than 0");
             }
             weights.put(criterionName, weight);
             totalWeight += weight;
         }
         if (totalWeight != TOTAL_WEIGHT) {
-            throw new EvaluationException(INVALID_INPUT, "Criterion weights must add up to " + TOTAL_WEIGHT + ", not " + totalWeight);
+            throw new EvaluationException(Constants.INVALID_INPUT, "Criterion weights must add up to " + TOTAL_WEIGHT + ", not " + totalWeight);
         }
         return weights;
     }
@@ -260,7 +226,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
             return null;
         }
         if (!(value instanceof Number maxMarks) || !(maxMarks.doubleValue() > 0) || Double.isInfinite(maxMarks.doubleValue())) {
-            throw new EvaluationException(INVALID_INPUT, MAX_MARKS_KEY + " must be a number greater than 0");
+            throw new EvaluationException(Constants.INVALID_INPUT, Constants.MAX_MARKS + " must be a number greater than 0");
         }
         return maxMarks;
     }
@@ -297,7 +263,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
             // Each criterion adds (score / 5) of its weight; the weights add up to 100
             overallPercentage += (double) score * weight.getValue() / MAX_SCORE;
             Map<String, Object> criterion = new LinkedHashMap<>();
-            criterion.put("weight", weight.getValue());
+            criterion.put(Constants.WEIGHT, weight.getValue());
             criterion.put("score", score);
             criterion.put("rationale", criterionNode.path("rationale").asText("").strip());
             criteria.put(weight.getKey(), criterion);
@@ -315,14 +281,14 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         evaluation.put("overallPercentage", round(overallPercentage));
         if (maxMarks != null) {
             evaluation.put("marksAwarded", round(overallPercentage / 100 * maxMarks.doubleValue()));
-            evaluation.put("maxMarks", maxMarks);
+            evaluation.put(Constants.MAX_MARKS, maxMarks.doubleValue());
         }
         evaluation.put("criteria", criteria);
         evaluation.put("feedback", feedback);
         evaluation.put("areasDoneWell", areasDoneWell);
         evaluation.put("areasToImprove", areasToImprove);
         evaluation.put("promptVersion", openTextPrompt.version());
-        evaluation.put("model", model);
+        evaluation.put("model", serverProperties.getGeminiModel());
         return evaluation;
     }
 
@@ -391,15 +357,15 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     /** Makes one Gemini call; 429, 5xx and network errors are marked as retryable. */
     private String callGemini(GenerateContentConfig config, String prompt) {
         if (geminiClient == null) {
-            throw new EvaluationException(LLM_NOT_CONFIGURED, "gemini.credential.path is not configured");
+            throw new EvaluationException(Constants.LLM_NOT_CONFIGURED, "gemini.credential.path is not configured");
         }
         try {
-            return extractResponseText(geminiClient.models.generateContent(model, prompt, config));
+            return extractResponseText(geminiClient.models.generateContent(serverProperties.getGeminiModel(), prompt, config));
         } catch (ApiException e) {
             boolean retryable = e.code() == 429 || e.code() >= 500;
-            throw new EvaluationException(LLM_ERROR, "Gemini returned HTTP " + e.code() + ": " + e.message(), retryable);
+            throw new EvaluationException(Constants.LLM_ERROR, "Gemini returned HTTP " + e.code() + ": " + e.message(), retryable);
         } catch (GenAiIOException e) {
-            throw new EvaluationException(LLM_ERROR, "Could not reach Gemini: " + e.getMessage(), true);
+            throw new EvaluationException(Constants.LLM_ERROR, "Could not reach Gemini: " + e.getMessage(), true);
         }
     }
 
@@ -407,7 +373,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     private String extractResponseText(GenerateContentResponse response) {
         FinishReason stopReason = response.finishReason();
         if (stopReason != null && stopReason.knownEnum() != FinishReason.Known.STOP) {
-            throw new EvaluationException(LLM_ERROR, "Gemini stopped early: " + stopReason);
+            throw new EvaluationException(Constants.LLM_ERROR, "Gemini stopped early: " + stopReason);
         }
         String text = response.text();
         if (StringUtils.isNotBlank(text)) {
@@ -418,9 +384,9 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
                 .map(Object::toString)
                 .orElse(null);
         if (blockReason != null) {
-            throw new EvaluationException(LLM_ERROR, "Gemini blocked the prompt: " + blockReason);
+            throw new EvaluationException(Constants.LLM_ERROR, "Gemini blocked the prompt: " + blockReason);
         }
-        throw new EvaluationException(LLM_ERROR, "Gemini returned no text", true);
+        throw new EvaluationException(Constants.LLM_ERROR, "Gemini returned no text", true);
     }
 
     /** Waits before the next attempt. */
@@ -429,7 +395,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
             Thread.sleep(millis);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new EvaluationException(LLM_ERROR, "Interrupted while waiting to retry");
+            throw new EvaluationException(Constants.LLM_ERROR, "Interrupted while waiting to retry");
         }
     }
 
@@ -449,20 +415,20 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     /** Creates the Vertex AI client from the service-account file; null if not configured. */
     private Client createGeminiClient() {
-        if (StringUtils.isBlank(credentialsPath)) {
-            logger.warn("gemini.credential.path is not configured. AI evaluation requests will fail with {}.", LLM_NOT_CONFIGURED);
+        if (StringUtils.isBlank(serverProperties.getGeminiCredentialPath())) {
+            logger.warn("gemini.credential.path is not configured. AI evaluation requests will fail with {}.", Constants.LLM_NOT_CONFIGURED);
             return null;
         }
         ServiceAccountCredentials credentials;
-        try (InputStream inputStream = new FileInputStream(credentialsPath.strip())) {
+        try (InputStream inputStream = new FileInputStream(serverProperties.getGeminiCredentialPath().strip())) {
             credentials = ServiceAccountCredentials.fromStream(inputStream);
         } catch (IOException e) {
-            throw new IllegalStateException("Could not read the Gemini credentials file " + credentialsPath, e);
+            throw new IllegalStateException("Could not read the Gemini credentials file " + serverProperties.getGeminiCredentialPath(), e);
         }
         return Client.builder()
-                .vertexAI(vertexAi)
-                .project(projectId)
-                .location(location)
+                .vertexAI(serverProperties.isGeminiVertexAi())
+                .project(serverProperties.getGeminiProjectId())
+                .location(serverProperties.getGeminiLocation())
                 .credentials(credentials.createScoped(CLOUD_PLATFORM_SCOPE))
                 .httpOptions(HttpOptions.builder().timeout(GEMINI_TIMEOUT_MS).build())
                 .build();
@@ -535,7 +501,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     /** A bad reply from Gemini; retryable, since another attempt may produce a valid one. */
     private EvaluationException invalidLlmOutput(String detail) {
-        return new EvaluationException(INVALID_LLM_OUTPUT, "Invalid LLM output: " + detail, true);
+        return new EvaluationException(Constants.INVALID_LLM_OUTPUT, "Invalid LLM output: " + detail, true);
     }
 
     /** Rounds to 2 decimal places. */

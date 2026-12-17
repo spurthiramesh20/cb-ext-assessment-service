@@ -24,14 +24,11 @@ public class AssessmentController {
 
     AssessmentServiceV5 assessmentServiceV5;
 
-    AIAssessmentEvaluationService aiAssessmentEvaluationService;
-
-    public AssessmentController(AssessmentService assessmentService, AssessmentServiceV2 assessmentServiceV2, AssessmentServiceV4 assessmentServiceV4, AssessmentServiceV5 assessmentServiceV5, AIAssessmentEvaluationService aiAssessmentEvaluationService) {
+    public AssessmentController(AssessmentService assessmentService, AssessmentServiceV2 assessmentServiceV2, AssessmentServiceV4 assessmentServiceV4, AssessmentServiceV5 assessmentServiceV5) {
         this.assessmentService = assessmentService;
         this.assessmentServiceV2 = assessmentServiceV2;
         this.assessmentServiceV4 = assessmentServiceV4;
         this.assessmentServiceV5 = assessmentServiceV5;
-        this.aiAssessmentEvaluationService = aiAssessmentEvaluationService;
     }
 
     @PostMapping("/v2/user/{userId}/assessment/submit")
@@ -289,10 +286,21 @@ public class AssessmentController {
         SBApiResponse readResponse = assessmentServiceV4.retakeAssessmentByUserId(assessmentIdentifier, userId, edit, null);
         return new ResponseEntity<>(readResponse, readResponse.getResponseCode());
     }
+}
 
-    @PostMapping("/v1/assessment/evaluate")
-    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@Valid @RequestBody Map<String, Object> requestBody,
-                                                                  @RequestHeader("x-authenticated-user-token") String authUserToken) {
+@RestController
+@RequestMapping("/assessmentEvaluation")
+class AIAssessmentEvaluationController {
+
+    private final AIAssessmentEvaluationService aiAssessmentEvaluationService;
+
+    AIAssessmentEvaluationController(AIAssessmentEvaluationService aiAssessmentEvaluationService) {
+        this.aiAssessmentEvaluationService = aiAssessmentEvaluationService;
+    }
+
+    @PostMapping("/v1/evaluate")
+    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@RequestBody Map<String, Object> requestBody,
+            @RequestHeader("x-authenticated-user-token") String authUserToken) {
         SBApiResponse response = aiAssessmentEvaluationService.evaluateAssessmentAnswer(requestBody, authUserToken);
         return new ResponseEntity<>(response, response.getResponseCode());
     }
