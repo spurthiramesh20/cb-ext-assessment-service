@@ -1,7 +1,6 @@
 package com.igot.cb.assessment.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.auth.oauth2.ServiceAccountCredentials;
@@ -21,12 +20,13 @@ import com.igot.cb.common.model.SBApiResponse;
 import com.igot.cb.common.util.AccessTokenValidator;
 import com.igot.cb.common.util.CbExtAssessmentServerProperties;
 import com.igot.cb.common.util.Constants;
+
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.Yaml;
@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,41 +53,24 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     private static final Logger logger = LoggerFactory.getLogger(AIAssessmentEvaluationServiceImpl.class);
 
-    // Gemini call settings
-    private static final int GEMINI_TIMEOUT_MS = 60_000;
-    private static final List<String> CLOUD_PLATFORM_SCOPE = List.of("https://www.googleapis.com/auth/cloud-platform");
-    private static final int MAX_ATTEMPTS = 3;
-    private static final long RETRY_BACKOFF_MS = 1_000;
-
-    // Open-text prompt and rubric scale (each criterion's definition is in the prompt file)
-    private static final String OPEN_TEXT_PROMPT_PATH = "prompts/open_text.yml";
-    // Version under `versions:` in the prompt file that this code uses
-    private static final String OPEN_TEXT_PROMPT_VERSION = "v1";
-    private static final int MIN_SCORE = 0;
-    private static final int MAX_SCORE = 5;
-    // Criteria the assessment creator can choose from; the weights of the chosen ones must add up to TOTAL_WEIGHT
-    private static final List<String> OPEN_TEXT_CRITERIA = List.of("accuracy_and_correctness", "answer_relevance",
-            "completeness", "reasoning_and_application", "communication_and_clarity", "depth_and_specificity");
-    private static final int TOTAL_WEIGHT = 100;
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {
-    };
-    // Placeholders in the system prompt: the chosen criteria's blocks, and their lines in the example output JSON
-    private static final String RUBRIC_PLACEHOLDER = "{{RUBRIC}}";
-    private static final String OUTPUT_CRITERIA_PLACEHOLDER = "{{OUTPUT_CRITERIA}}";
-    // Placeholders in the user prompt
-    private static final List<String> OPEN_TEXT_PLACEHOLDERS = List.of("QUESTION", "EXPECTED_ANSWER", "LEARNER_ANSWER");
-    private static final Pattern OPEN_TEXT_PLACEHOLDER_PATTERN =
-            Pattern.compile("\\{\\{(" + String.join("|", OPEN_TEXT_PLACEHOLDERS) + ")}}");
+    // Placeholders in the user prompt; SCENARIO is left empty when no scenario is given
+    private static final List<String> PROMPT_PLACEHOLDERS = List.of("PARAMETERS", "QUESTION_TYPE", "SCENARIO", "QUESTION",
+            "QUESTION_VALUES", "USER_VALUES", "CREATOR_RATIONALE", "LEARNER_RATIONALE");
+    private static final Pattern PROMPT_PLACEHOLDER_PATTERN =
+            Pattern.compile("\\{\\{(" + String.join("|", PROMPT_PLACEHOLDERS) + ")}}");
     // Prompt tags removed from user input
-    private static final Pattern OPEN_TEXT_INPUT_TAG_PATTERN =
-            Pattern.compile("</?\\s*(question|expected_answer|learner_answer)\\s*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern INPUT_TAG_PATTERN = Pattern.compile(
+            "</?\\s*(parameters|question_type|scenario|question|question_values|user_values|creator_rationale|learner_rationale)\\s*>",
+            Pattern.CASE_INSENSITIVE);
 
     private final ObjectMapper mapper;
     private final AccessTokenValidator accessTokenValidator;
     private final CbExtAssessmentServerProperties serverProperties;
 
     private Client geminiClient;
-    private PromptTemplate openTextPrompt;
+    private PromptTemplate promptTemplate;
+    // Parameter name -> its definition and score levels
+    private Map<String, String> parameterDefinitions;
 
     public AIAssessmentEvaluationServiceImpl(ObjectMapper mapper, AccessTokenValidator accessTokenValidator,
                                              CbExtAssessmentServerProperties serverProperties) {
@@ -99,7 +83,9 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     @PostConstruct
     void init() {
         geminiClient = createGeminiClient();
-        openTextPrompt = loadPrompt(OPEN_TEXT_PROMPT_PATH, OPEN_TEXT_PROMPT_VERSION, OPEN_TEXT_PLACEHOLDERS, OPEN_TEXT_CRITERIA);
+        // The parameters file is a temporary stand-in for the database
+        parameterDefinitions = loadParameters(serverProperties.getAiEvaluationParametersPath().strip());
+        promptTemplate = loadPrompt(serverProperties.getAiEvaluationPromptPath().strip(), Constants.AI_PROMPT_VERSION, PROMPT_PLACEHOLDERS);
     }
 
     /** Closes the Gemini client on shutdown. */
@@ -120,7 +106,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         } catch (EvaluationException e) {
             logger.warn("AI evaluation failed. questionType: {}, errorType: {}, message: {}",
                     requestBody.get(Constants.AI_QUESTION_TYPE), e.errorType, e.getMessage());
-            // 400 for caller errors, 502 for Gemini errors
+            // caller errors are returned as they are, Gemini errors as a generic unavailable message
             boolean clientError = Constants.AI_UNAUTHORIZED.equals(e.errorType) || Constants.INVALID_INPUT.equals(e.errorType);
             HttpStatus status = clientError ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY;
             String message = clientError ? e.getMessage() : "AI evaluation service is unavailable";
@@ -139,7 +125,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         }
     }
 
-    /** Routes the answer to its question type's evaluator and builds the result. */
+    /** Routes the answer to its question type's evaluator and returns its evaluation as the result. */
     private Map<String, Object> evaluateByQuestionType(Map<String, Object> requestBody) {
         String questionType = readText(requestBody, Constants.AI_QUESTION_TYPE);
         if (StringUtils.isBlank(questionType)) {
@@ -147,16 +133,11 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         }
         String type = questionType.strip().toLowerCase(Locale.ROOT);
         Map<String, Object> evaluation = switch (type) {
-            case Constants.OPEN_TEXT -> evaluateOpenText(requestBody);
+            case Constants.OPEN_TEXT, Constants.MCQ_SCA, Constants.MCQ_MCA, Constants.FTB, Constants.MTF ->
+                    evaluateRationale(requestBody, type);
             default -> throw new EvaluationException(Constants.INVALID_INPUT, "Unsupported questionType: " + type);
         };
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put(Constants.AI_QUESTION_TYPE, type);
-        result.put("evaluated", evaluation != null);
-        if (evaluation != null) {
-            result.put("evaluation", evaluation);
-        }
-        return result;
+        return evaluation;
     }
 
     /** Reads a text field from the request body; a value that is not text is invalid input. */
@@ -168,29 +149,63 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         return (String) value;
     }
 
-    // ---------------------------------------------------------------- open-text
+    // ---------------------------------------------------------------- rationale scoring
 
-    /** Evaluates an open-text answer; returns null for a blank answer, which is not evaluated. */
-    private Map<String, Object> evaluateOpenText(Map<String, Object> requestBody) {
-        String question = readText(requestBody, Constants.QUESTION);
-        String expectedAnswer = readText(requestBody, Constants.EXPECTED_ANSWER);
-        String userAnswer = readText(requestBody, Constants.USER_ANSWER);
-        if (StringUtils.isAnyBlank(question, expectedAnswer)) {
-            throw new EvaluationException(Constants.INVALID_INPUT, "question and expectedAnswer are required");
+    /** Scores the learner's rationale against the creator's chosen parameters; the same for every question type. */
+    private Map<String, Object> evaluateRationale(Map<String, Object> requestBody, String questionType) {
+        String qUuid = readRequiredText(requestBody, Constants.Q_UUID);
+        String scenario = readText(requestBody, Constants.SCENARIO);
+        String question = readRequiredText(requestBody, Constants.QUESTION);
+        // Context for mcq, ftb and mtf (required for them, not used for open-text): what the question offers and what the learner chose
+        String questionValues = readContext(requestBody, Constants.QUESTION_VALUES);
+        String userValues = readContext(requestBody, Constants.USER_VALUES);
+        if (!Constants.OPEN_TEXT.equals(questionType)) {
+            if (questionValues == null) {
+                throw new EvaluationException(Constants.INVALID_INPUT, Constants.QUESTION_VALUES + " is required for " + questionType + " questions");
+            }
+            if (userValues == null) {
+                throw new EvaluationException(Constants.INVALID_INPUT, Constants.USER_VALUES + " is required for " + questionType + " questions");
+            }
         }
-        // Validated before the blank-answer check, so a bad setup is caught even when the answer is empty
+        String creatorRationale = readRequiredText(requestBody, Constants.CREATOR_RATIONALE);
+        // A missing or blank learner rationale is allowed; the prompt scores it 0 on every parameter
+        String learnerRationale = StringUtils.defaultString(readText(requestBody, Constants.LEARNER_RATIONALE)).strip();
         Map<String, Integer> weights = readEvaluationCriteria(requestBody.get(Constants.EVALUATION_CRITERIA));
-        Number maxMarks = readMaxMarks(requestBody.get(Constants.MAX_MARKS));
-        if (StringUtils.isBlank(userAnswer)) {
-            return null;
-        }
-        GenerateContentConfig config = buildGenerationConfig(buildOpenTextSystemPrompt(weights.keySet()),
-                buildOpenTextResponseSchema(weights.keySet()));
-        String prompt = buildOpenTextPrompt(question, expectedAnswer, userAnswer.strip());
-        return callGeminiWithRetry(config, prompt, reply -> parseOpenTextResponse(reply, weights, maxMarks));
+        double maxScore = readMaxScore(requestBody.get(Constants.MAX_SCORE));
+        GenerateContentConfig config = buildGenerationConfig(promptTemplate.system(), buildResponseSchema(weights.keySet()));
+        String userPrompt = buildUserPrompt(questionType, scenario, question, questionValues, userValues,
+                creatorRationale, learnerRationale, weights.keySet());
+        return callGeminiWithRetry(config, userPrompt, reply -> parseResponse(reply, qUuid, weights, maxScore));
     }
 
-    /** Reads the creator's criteria and weights, in the creator's order; the weights must add up to 100. */
+    /** Reads a text field that must be present and not blank. */
+    private String readRequiredText(Map<String, Object> requestBody, String key) {
+        String value = readText(requestBody, key);
+        if (StringUtils.isBlank(value)) {
+            throw new EvaluationException(Constants.INVALID_INPUT, key + " is required");
+        }
+        return value.strip();
+    }
+
+    /** Reads an optional context field (text, list or object) as text; null when it is missing or empty. */
+    private String readContext(Map<String, Object> requestBody, String key) {
+        Object value = requestBody.get(key);
+        if (value == null || (value instanceof String text && text.isBlank())
+                || (value instanceof Collection<?> items && items.isEmpty())
+                || (value instanceof Map<?, ?> entries && entries.isEmpty())) {
+            return null;
+        }
+        if (value instanceof String text) {
+            return text.strip();
+        }
+        try {
+            return mapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new EvaluationException(Constants.INVALID_INPUT, key + " must be text, a list or an object");
+        }
+    }
+
+    /** Reads the creator's parameters and weights, in the creator's order; the weights must add up to 100. */
     private Map<String, Integer> readEvaluationCriteria(Object value) {
         if (!(value instanceof List<?> items) || items.isEmpty()) {
             throw new EvaluationException(Constants.INVALID_INPUT, Constants.EVALUATION_CRITERIA + " must be a non-empty list");
@@ -202,124 +217,108 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
                 throw new EvaluationException(Constants.INVALID_INPUT, "Each " + Constants.EVALUATION_CRITERIA + " item must have a name and a weight");
             }
             Object name = criterion.get(Constants.NAME);
-            if (!(name instanceof String criterionName) || !OPEN_TEXT_CRITERIA.contains(criterionName)) {
-                throw new EvaluationException(Constants.INVALID_INPUT, "Unknown criterion name: " + name + ". Allowed: " + OPEN_TEXT_CRITERIA);
+            if (!(name instanceof String parameterName) || !parameterDefinitions.containsKey(parameterName)) {
+                throw new EvaluationException(Constants.INVALID_INPUT, "Unknown parameter name: " + name + ". Allowed: " + parameterDefinitions.keySet());
             }
-            if (weights.containsKey(criterionName)) {
-                throw new EvaluationException(Constants.INVALID_INPUT, "Criterion " + criterionName + " is listed more than once");
+            if (weights.containsKey(parameterName)) {
+                throw new EvaluationException(Constants.INVALID_INPUT, "Parameter " + parameterName + " is listed more than once");
             }
             if (!(criterion.get(Constants.WEIGHT) instanceof Integer weight) || weight <= 0) {
-                throw new EvaluationException(Constants.INVALID_INPUT, "Weight of " + criterionName + " must be a whole number greater than 0");
+                throw new EvaluationException(Constants.INVALID_INPUT, "Weight of " + parameterName + " must be a whole number greater than 0");
             }
-            weights.put(criterionName, weight);
+            weights.put(parameterName, weight);
             totalWeight += weight;
         }
-        if (totalWeight != TOTAL_WEIGHT) {
-            throw new EvaluationException(Constants.INVALID_INPUT, "Criterion weights must add up to " + TOTAL_WEIGHT + ", not " + totalWeight);
+        if (totalWeight != Constants.AI_TOTAL_WEIGHT) {
+            throw new EvaluationException(Constants.INVALID_INPUT, "Parameter weights must add up to " + Constants.AI_TOTAL_WEIGHT + ", not " + totalWeight);
         }
         return weights;
     }
 
-    /** Reads the optional maxMarks; when present it must be a number greater than 0. */
-    private Number readMaxMarks(Object value) {
-        if (value == null) {
-            return null;
+    /** Reads the question's maxScore; it must be a number greater than 0. */
+    private double readMaxScore(Object value) {
+        if (!(value instanceof Number maxScore) || !(maxScore.doubleValue() > 0) || Double.isInfinite(maxScore.doubleValue())) {
+            throw new EvaluationException(Constants.INVALID_INPUT, Constants.MAX_SCORE + " is required and must be a number greater than 0");
         }
-        if (!(value instanceof Number maxMarks) || !(maxMarks.doubleValue() > 0) || Double.isInfinite(maxMarks.doubleValue())) {
-            throw new EvaluationException(Constants.INVALID_INPUT, Constants.MAX_MARKS + " must be a number greater than 0");
-        }
-        return maxMarks;
+        return maxScore.doubleValue();
     }
 
-    /** System prompt with only the chosen criteria's blocks and example JSON lines, in the creator's order; never any weights. */
-    private String buildOpenTextSystemPrompt(Collection<String> criteria) {
-        List<String> blocks = criteria.stream().map(openTextPrompt.criteria()::get).toList();
-        List<String> outputLines = criteria.stream()
-                .map(criterion -> "  \"" + criterion + "\": {\"rationale\": \"<one sentence>\", \"score\": <0-5>},")
-                .toList();
-        return openTextPrompt.system()
-                .replace(RUBRIC_PLACEHOLDER, String.join("\n\n", blocks))
-                .replace(OUTPUT_CRITERIA_PLACEHOLDER, String.join("\n", outputLines));
-    }
-
-    /** Fills the user prompt, removing input tags so an answer cannot break out of its block. */
-    private String buildOpenTextPrompt(String question, String expectedAnswer, String userAnswer) {
+    /** Fills the user prompt with the chosen parameters (never their weights) and the question data; the scenario and the question and user values are added only when given. */
+    private String buildUserPrompt(String questionType, String scenario, String question, String questionValues,
+                                   String userValues, String creatorRationale, String learnerRationale,
+                                   Collection<String> parameters) {
+        String parametersText = parameters.stream().map(parameterDefinitions::get).collect(Collectors.joining("\n\n"));
         Map<String, String> values = Map.of(
-                "QUESTION", question,
-                "EXPECTED_ANSWER", expectedAnswer,
-                "LEARNER_ANSWER", userAnswer);
-        return OPEN_TEXT_PLACEHOLDER_PATTERN.matcher(openTextPrompt.user()).replaceAll(match -> Matcher.quoteReplacement(
-                OPEN_TEXT_INPUT_TAG_PATTERN.matcher(values.get(match.group(1))).replaceAll("[removed-tag]")));
+                "PARAMETERS", parametersText,
+                "QUESTION_TYPE", questionType,
+                "SCENARIO", optionalBlock("scenario", scenario),
+                "QUESTION", removeInputTags(question),
+                "QUESTION_VALUES", optionalBlock("question_values", questionValues),
+                "USER_VALUES", optionalBlock("user_values", userValues),
+                "CREATOR_RATIONALE", removeInputTags(creatorRationale),
+                "LEARNER_RATIONALE", removeInputTags(learnerRationale));
+        return PROMPT_PLACEHOLDER_PATTERN.matcher(promptTemplate.user())
+                .replaceAll(match -> Matcher.quoteReplacement(values.get(match.group(1)))).strip();
     }
 
-    /** Checks Gemini's reply for the chosen criteria (extra keys are ignored) and builds the evaluation. */
-    private Map<String, Object> parseOpenTextResponse(String responseText, Map<String, Integer> weights, Number maxMarks) {
+    /** The text in its own prompt block, or empty when there is none. */
+    private String optionalBlock(String tag, String text) {
+        return StringUtils.isBlank(text) ? "" : "<" + tag + ">\n" + removeInputTags(text.strip()) + "\n</" + tag + ">\n";
+    }
+
+    /** Removes prompt tags so an input cannot break out of its block. */
+    private String removeInputTags(String text) {
+        return INPUT_TAG_PATTERN.matcher(text).replaceAll("[removed-tag]");
+    }
+
+    /** Checks Gemini's reply for the chosen parameters (extra keys are ignored) and builds the evaluation. */
+    private Map<String, Object> parseResponse(String responseText, String qUuid, Map<String, Integer> weights, double maxScore) {
         JsonNode root = readJsonObject(responseText);
-        Map<String, Object> criteria = new LinkedHashMap<>();
-        double overallPercentage = 0;
+        Map<String, Integer> parameterScores = new LinkedHashMap<>();
+        double llmOverallScore = 0;
         for (Map.Entry<String, Integer> weight : weights.entrySet()) {
-            JsonNode criterionNode = root.path(weight.getKey());
-            int score = readScore(weight.getKey(), criterionNode.get("score"));
-            // Each criterion adds (score / 5) of its weight; the weights add up to 100
-            overallPercentage += (double) score * weight.getValue() / MAX_SCORE;
-            Map<String, Object> criterion = new LinkedHashMap<>();
-            criterion.put(Constants.WEIGHT, weight.getValue());
-            criterion.put("score", score);
-            criterion.put("rationale", criterionNode.path("rationale").asText("").strip());
-            criteria.put(weight.getKey(), criterion);
+            int score = readScore(weight.getKey(), root.path(weight.getKey()));
+            // LLM overall score (0-5) is the sum of score x weight, with the weights as fractions of 100
+            llmOverallScore += (double) score * weight.getValue() / Constants.AI_TOTAL_WEIGHT;
+            parameterScores.put(weight.getKey(), score);
         }
-        return buildOpenTextEvaluation(overallPercentage, maxMarks, criteria, root.path("feedback").asText().strip(),
-                mapper.convertValue(root.path("areasDoneWell"), STRING_LIST),
-                mapper.convertValue(root.path("areasToImprove"), STRING_LIST));
+        return buildEvaluation(qUuid, llmOverallScore, maxScore, parameterScores,
+                root.path(Constants.AI_AREAS_OF_IMPROVEMENT).asText("").strip(), root.path(Constants.AI_AREAS_DOING_WELL).asText("").strip());
     }
 
-    /** Builds the evaluation; marks are worked out from the unrounded percentage, and both are rounded only here. */
-    private Map<String, Object> buildOpenTextEvaluation(double overallPercentage, Number maxMarks,
-                                                        Map<String, Object> criteria, String feedback,
-                                                        List<String> areasDoneWell, List<String> areasToImprove) {
+    /** Builds the evaluation; the answer score is scaled from the unrounded LLM overall score (0-5) to the question's maxScore, and rounded only here. */
+    private Map<String, Object> buildEvaluation(String qUuid, double llmOverallScore, double maxScore,
+                                                Map<String, Integer> parameterScores,
+                                                String areasOfImprovement, String areasDoingWell) {
         Map<String, Object> evaluation = new LinkedHashMap<>();
-        evaluation.put("overallPercentage", round(overallPercentage));
-        if (maxMarks != null) {
-            evaluation.put("marksAwarded", round(overallPercentage / 100 * maxMarks.doubleValue()));
-            evaluation.put(Constants.MAX_MARKS, maxMarks.doubleValue());
-        }
-        evaluation.put("criteria", criteria);
-        evaluation.put("feedback", feedback);
-        evaluation.put("areasDoneWell", areasDoneWell);
-        evaluation.put("areasToImprove", areasToImprove);
-        evaluation.put("promptVersion", openTextPrompt.version());
-        evaluation.put("model", serverProperties.getGeminiModel());
+        evaluation.put(Constants.AI_OUTPUT_Q_UUID, qUuid);
+        evaluation.putAll(parameterScores);
+        evaluation.put(Constants.AI_AREAS_OF_IMPROVEMENT, areasOfImprovement);
+        evaluation.put(Constants.AI_AREAS_DOING_WELL, areasDoingWell);
+        evaluation.put(Constants.AI_LLM_PARAMETER_SCORE, round(llmOverallScore));
+        evaluation.put(Constants.AI_OVERALL_LLM_SCORE, round(llmOverallScore * maxScore / Constants.AI_LLM_MAX_SCORE));
         return evaluation;
     }
 
     /** Reads one score; it must be a whole number from 0 to 5. */
     private int readScore(String parameter, JsonNode scoreNode) {
-        if (scoreNode == null || !scoreNode.isIntegralNumber()) {
+        if (!scoreNode.isIntegralNumber()) {
             throw invalidLlmOutput(parameter + " score is missing or not a whole number");
         }
         int score = scoreNode.asInt();
-        if (score < MIN_SCORE || score > MAX_SCORE) {
-            throw invalidLlmOutput(parameter + " score " + score + " is outside " + MIN_SCORE + "-" + MAX_SCORE);
+        if (score < Constants.AI_LLM_MIN_SCORE || score > Constants.AI_LLM_MAX_SCORE) {
+            throw invalidLlmOutput(parameter + " score " + score + " is outside " + Constants.AI_LLM_MIN_SCORE + "-" + Constants.AI_LLM_MAX_SCORE);
         }
         return score;
     }
 
-    /** JSON format Gemini must reply in: the chosen criteria, then feedback and the two lists. */
-    private Schema buildOpenTextResponseSchema(Collection<String> criteria) {
+    /** JSON format Gemini must reply in: a score for each chosen parameter, then the two texts. */
+    private Schema buildResponseSchema(Collection<String> parameters) {
         Schema stringSchema = Schema.builder().type(Type.Known.STRING).build();
-        Schema stringListSchema = Schema.builder().type(Type.Known.ARRAY).items(stringSchema).build();
-        Schema parameterSchema = Schema.builder()
-                .type(Type.Known.OBJECT)
-                .properties(Map.of("rationale", stringSchema, "score", Schema.builder().type(Type.Known.INTEGER).build()))
-                .required(List.of("rationale", "score"))
-                .propertyOrdering(List.of("rationale", "score"))
-                .build();
-
         Map<String, Schema> properties = new LinkedHashMap<>();
-        criteria.forEach(parameter -> properties.put(parameter, parameterSchema));
-        properties.put("feedback", stringSchema);
-        properties.put("areasDoneWell", stringListSchema);
-        properties.put("areasToImprove", stringListSchema);
+        parameters.forEach(parameter -> properties.put(parameter, Schema.builder().type(Type.Known.INTEGER).build()));
+        properties.put(Constants.AI_AREAS_OF_IMPROVEMENT, stringSchema);
+        properties.put(Constants.AI_AREAS_DOING_WELL, stringSchema);
         List<String> fields = new ArrayList<>(properties.keySet());
 
         return Schema.builder()
@@ -332,19 +331,20 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
 
     // ---------------------------------------------------------------- LLM plumbing, shared by every question type
 
-    /** Calls Gemini and parses the reply; retries temporary failures with a doubling wait, up to MAX_ATTEMPTS. */
+    /** Calls Gemini and parses the reply; retries temporary failures with a doubling wait, up to gemini.max.attempts. */
     private Map<String, Object> callGeminiWithRetry(GenerateContentConfig config, String prompt,
                                                     Function<String, Map<String, Object>> parser) {
+        int maxAttempts = Math.max(1, serverProperties.getGeminiMaxAttempts());
         EvaluationException lastFailure = null;
-        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             if (attempt > 1) {
-                waitBeforeRetry(RETRY_BACKOFF_MS << (attempt - 2));
+                waitBeforeRetry(serverProperties.getGeminiRetryBackoffMs() << (attempt - 2));
             }
             try {
                 return parser.apply(callGemini(config, prompt));
             } catch (EvaluationException e) {
                 logger.warn("Gemini attempt {}/{} failed. errorType: {}, message: {}",
-                        attempt, MAX_ATTEMPTS, e.errorType, e.getMessage());
+                        attempt, maxAttempts, e.errorType, e.getMessage());
                 if (!e.retryable) {
                     throw e;
                 }
@@ -405,7 +405,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         try {
             root = mapper.readTree(responseText);
         } catch (JsonProcessingException e) {
-            throw invalidLlmOutput("response is not valid JSON: " + e.getOriginalMessage());
+            throw invalidLlmOutput("response is not valid JSON");
         }
         if (!root.isObject()) {
             throw invalidLlmOutput("response is not a JSON object");
@@ -429,8 +429,8 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
                 .vertexAI(serverProperties.isGeminiVertexAi())
                 .project(serverProperties.getGeminiProjectId())
                 .location(serverProperties.getGeminiLocation())
-                .credentials(credentials.createScoped(CLOUD_PLATFORM_SCOPE))
-                .httpOptions(HttpOptions.builder().timeout(GEMINI_TIMEOUT_MS).build())
+                .credentials(credentials.createScoped(List.of(Constants.AI_CLOUD_PLATFORM_SCOPE)))
+                .httpOptions(HttpOptions.builder().timeout(serverProperties.getGeminiTimeoutMs()).build())
                 .build();
     }
 
@@ -444,16 +444,10 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
                 .build();
     }
 
-    /** Reads one version's prompts and criteria blocks from a prompt .yml file; fails startup if any is missing. */
+    /** Reads one version's system and user prompts from a prompt .yml file; fails startup if any is missing. */
     @SuppressWarnings("unchecked")
-    private PromptTemplate loadPrompt(String path, String version, List<String> requiredPlaceholders,
-                                      List<String> requiredCriteria) {
-        Map<String, Object> file;
-        try (InputStream inputStream = new ClassPathResource(path).getInputStream()) {
-            file = new Yaml().load(inputStream);
-        } catch (IOException | RuntimeException e) {
-            throw new IllegalStateException("Could not read prompt file " + path, e);
-        }
+    private PromptTemplate loadPrompt(String path, String version, List<String> requiredPlaceholders) {
+        Map<String, Object> file = readYaml(path, "prompt file");
         if (file == null || !(file.get("versions") instanceof Map<?, ?> versions)
                 || !(versions.get(version) instanceof Map<?, ?> versionYaml)) {
             throw new IllegalStateException(path + " must define versions." + version);
@@ -462,35 +456,46 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         String source = path + " versions." + version;
         String systemPrompt = readPromptText(yaml, "system_prompt", source);
         String userPrompt = readPromptText(yaml, "user_prompt", source);
-        for (String placeholder : List.of(RUBRIC_PLACEHOLDER, OUTPUT_CRITERIA_PLACEHOLDER)) {
-            if (!systemPrompt.contains(placeholder)) {
-                throw new IllegalStateException(source + " system_prompt is missing the placeholder " + placeholder);
-            }
-        }
         for (String placeholder : requiredPlaceholders) {
             if (!userPrompt.contains("{{" + placeholder + "}}")) {
                 throw new IllegalStateException(source + " is missing the placeholder {{" + placeholder + "}}");
             }
         }
-        Object criteriaSection = yaml.get("criteria");
-        Map<?, ?> criteriaYaml = criteriaSection instanceof Map<?, ?> section ? section : Map.of();
-        Map<String, String> criteria = new LinkedHashMap<>();
-        for (String criterion : requiredCriteria) {
-            if (!(criteriaYaml.get(criterion) instanceof String block) || block.isBlank()) {
-                throw new IllegalStateException(source + " must define a non-blank criteria block for " + criterion);
-            }
-            criteria.put(criterion, block.strip());
+        return new PromptTemplate(version, systemPrompt, userPrompt);
+    }
+
+    /** Reads the parameter names and their definitions from a .yml file; fails startup if none or one is blank. */
+    private Map<String, String> loadParameters(String path) {
+        Map<String, Object> file = readYaml(path, "parameters file");
+        if (file == null || !(file.get("parameters") instanceof Map<?, ?> section) || section.isEmpty()) {
+            throw new IllegalStateException(path + " must define parameters");
         }
-        return new PromptTemplate(version, systemPrompt, userPrompt, criteria);
+        Map<String, String> definitions = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : section.entrySet()) {
+            if (!(entry.getKey() instanceof String name) || !(entry.getValue() instanceof String definition) || definition.isBlank()) {
+                throw new IllegalStateException(path + " must define a non-blank text for each parameter, check " + entry.getKey());
+            }
+            definitions.put(name, definition.strip());
+        }
+        return definitions;
+    }
+
+    /** Reads a .yml file; a plain path is read from the classpath, file: reads a file outside the jar. */
+    private Map<String, Object> readYaml(String path, String description) {
+        try (InputStream inputStream = new DefaultResourceLoader().getResource(path).getInputStream()) {
+            return new Yaml().load(inputStream);
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("Could not read " + description + " " + path, e);
+        }
     }
 
     /** Reads one non-blank prompt from the parsed .yml file. */
     private String readPromptText(Map<String, Object> yaml, String key, String path) {
         Object text = yaml.get(key);
-        if (!(text instanceof String prompt) || prompt.isBlank()) {
+        if (!(text instanceof String promptText) || promptText.isBlank()) {
             throw new IllegalStateException(path + " must define a non-blank " + key);
         }
-        return prompt.strip();
+        return promptText.strip();
     }
 
     /** Puts the error type, message and HTTP status on the response. */
@@ -509,8 +514,8 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         return Math.round(value * 100) / 100.0;
     }
 
-    /** One prompt file: its version, the system prompt template, the user prompt template and the criteria blocks. */
-    private record PromptTemplate(String version, String system, String user, Map<String, String> criteria) {
+    /** One prompt file: its version and the system and user prompt templates. */
+    private record PromptTemplate(String version, String system, String user) {
     }
 
     /** An evaluation failure with its error type and whether retrying may help. */

@@ -1,0 +1,50 @@
+# EVALUATION PARAMETERS (temporary stand-in for the database)
+# One entry per parameter: the key is the parameter name; the text is its definition and score levels (0-5).
+# Same parameters for every question type. Weights are not stored here; the assessment creator sets them per evaluation.
+
+parameters:
+  correctness: |
+    ## Correctness (correctness)
+    Are the statements in the learner's rationale correct? Judge only what is stated, against the creator's rationale and established knowledge. Ignore missing points, logic and wording. For MCQ, fill-in-the-blank and match questions, ignore whether the choice itself (option selected, word filled in, pairs matched) is right, as it is graded separately; judge the rationale only.
+    - 5: All statements correct.
+    - 4: One minor slip (imprecise term, meaning unchanged).
+    - 3: One false statement the conclusion does not depend on, or a few minor slips.
+    - 2: One false statement the conclusion depends on (in open-text, a wrong final answer), or several false statements.
+    - 1: Mostly incorrect.
+    - 0: Entirely incorrect, or blank.
+  coverage: |
+    ## Coverage (coverage)
+    How many key points of the creator's rationale are in the learner's rationale? Key points are the facts, steps or arguments needed to reach the conclusion, plus anything the question explicitly asks for. MCQ: why the correct option(s) are right. Fill-in-the-blank: what the term means and why it fits the blank. Match: one per pair, why the two items belong together. Accept different wording and valid alternative points. Ignore truth, logic and wording.
+    - 5: All or nearly all key points covered (about 90% or more).
+    - 4: Most key points covered (about 70-89%).
+    - 3: About half covered (about 45-69%).
+    - 2: A few covered (about 20-44%).
+    - 1: Under 20%: one key point, mentioned in passing.
+    - 0: No key points covered, or blank.
+  reasoning: |
+    ## Reasoning (reasoning)
+    Does the learner's rationale explain why its conclusion follows, using details from the question (fill-in-the-blank: clues in the sentence; match: the link between the two columns)? Accept any valid route, not only the expected one. Ignore truth of facts, which points are present, and whether it matches the learner's choice.
+    - 5: Every step is justified and tied to the question, and the conclusion follows.
+    - 4: One step weakly justified or generic.
+    - 3: Several claims unexplained, one clear logical gap, or the question's details ignored.
+    - 2: Mostly a list of points with little justification.
+    - 1: Bare assertions only.
+    - 0: No reasoning, or blank.
+  relevance: |
+    ## Relevance (relevance)
+    Does the learner's rationale serve the question and support the choice the learner gave? Penalise off-topic content, filler, repetition and ignored instructions (length, format). For MCQ, fill-in-the-blank and match questions, the rationale must argue for the option(s) selected, word(s) filled in or pairs matched; judge agreement only, not whether the choice is correct. Ignore missing points.
+    - 5: All content serves the question and instructions are followed; where there is a choice, argues clearly for exactly that choice (each selected option, filled blank or matched pair).
+    - 4: A little filler or repetition, or supports the choice but one option, blank or pair is not addressed.
+    - 3: One noticeable off-topic part, an instruction ignored, or partly supports the choice (unclear which it argues for).
+    - 2: Much off-topic content or filler, or generic (would fit other choices equally).
+    - 1: Only loosely related to the question, or partly argues for a different choice.
+    - 0: Entirely off-topic, argues for a different choice, or blank.
+  clarity: |
+    ## Clarity (clarity)
+    Can the meaning of the learner's rationale be understood on first reading? Judge term use, order and plain meaning. Ignore style, length, grammar and spelling unless they hide the meaning.
+    - 5: Clear on first reading throughout; no sentence needs rereading.
+    - 4: One or two sentences need a second reading.
+    - 3: Understandable, but the reader has to work in places.
+    - 2: Parts of the meaning are hard to work out.
+    - 1: Meaning only partly recoverable.
+    - 0: Unintelligible, or blank.

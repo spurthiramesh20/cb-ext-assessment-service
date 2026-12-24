@@ -287,21 +287,3 @@ public class AssessmentController {
         return new ResponseEntity<>(readResponse, readResponse.getResponseCode());
     }
 }
-
-@RestController
-@RequestMapping("/assessmentEvaluation")
-class AIAssessmentEvaluationController {
-
-    private final AIAssessmentEvaluationService aiAssessmentEvaluationService;
-
-    AIAssessmentEvaluationController(AIAssessmentEvaluationService aiAssessmentEvaluationService) {
-        this.aiAssessmentEvaluationService = aiAssessmentEvaluationService;
-    }
-
-    @PostMapping("/v1/evaluate")
-    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@RequestBody Map<String, Object> requestBody,
-            @RequestHeader("x-authenticated-user-token") String authUserToken) {
-        SBApiResponse response = aiAssessmentEvaluationService.evaluateAssessmentAnswer(requestBody, authUserToken);
-        return new ResponseEntity<>(response, response.getResponseCode());
-    }
-}

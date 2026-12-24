@@ -1397,11 +1397,14 @@ public class Constants {
     // ---- AI assessment evaluation ----
     public static final String API_AI_ASSESSMENT_EVALUATE = "api.assessment.ai.evaluate";
     public static final String AI_QUESTION_TYPE = "questionType";
-    public static final String EXPECTED_ANSWER = "expectedAnswer";
-    public static final String USER_ANSWER = "userAnswer";
+    public static final String CREATOR_RATIONALE = "creatorRationale";
+    public static final String LEARNER_RATIONALE = "learnerRationale";
     public static final String EVALUATION_CRITERIA = "evaluationCriteria";
     public static final String WEIGHT = "weight";
-    public static final String MAX_MARKS = "maxMarks";
+    public static final String MAX_SCORE = "maxScore";
+    public static final String Q_UUID = "qUuid";
+    public static final String QUESTION_VALUES = "questionValues";
+    public static final String USER_VALUES = "userValues";
     public static final String OPEN_TEXT = "open-text";
     public static final String AI_UNAUTHORIZED = "UNAUTHORIZED";
     public static final String INVALID_INPUT = "INVALID_INPUT";
@@ -1409,6 +1412,17 @@ public class Constants {
     public static final String LLM_ERROR = "LLM_ERROR";
     public static final String INVALID_LLM_OUTPUT = "INVALID_LLM_OUTPUT";
     public static final String UNEXPECTED_ERROR = "UNEXPECTED_ERROR";
+    public static final String SCENARIO = "scenario";
+    public static final String AI_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+    public static final String AI_PROMPT_VERSION = "v1";
+    public static final int AI_LLM_MIN_SCORE = 0;
+    public static final int AI_LLM_MAX_SCORE = 5;
+    public static final int AI_TOTAL_WEIGHT = 100;
+    public static final String AI_OUTPUT_Q_UUID = "q_uuid";
+    public static final String AI_AREAS_OF_IMPROVEMENT = "areas_of_improvement";
+    public static final String AI_AREAS_DOING_WELL = "areas_doing_well";
+    public static final String AI_LLM_PARAMETER_SCORE = "llm_parameter_score";
+    public static final String AI_OVERALL_LLM_SCORE = "overall_llm_score";
 
     private Constants() {
         throw new IllegalStateException("Utility class");

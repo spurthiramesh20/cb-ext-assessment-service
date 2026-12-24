@@ -1108,6 +1108,21 @@ public class CbExtAssessmentServerProperties {
     @Value("${gemini.vertexai:true}")
     private boolean geminiVertexAi;
 
+    @Value("${gemini.timeout.ms:60000}")
+    private int geminiTimeoutMs;
+
+    @Value("${gemini.max.attempts:3}")
+    private int geminiMaxAttempts;
+
+    @Value("${gemini.retry.backoff.ms:1000}")
+    private long geminiRetryBackoffMs;
+
+    @Value("${ai.evaluation.prompt.path:prompts/prompt.yml}")
+    private String aiEvaluationPromptPath;
+
+    @Value("${ai.evaluation.parameters.path:prompts/parameters.yml}")
+    private String aiEvaluationParametersPath;
+
     public String getStateLearningInsightsRedisKeyMapping() {
         return stateLearningInsightsRedisKeyMapping;
     }
