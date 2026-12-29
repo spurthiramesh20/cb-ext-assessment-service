@@ -254,7 +254,7 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
                 "SCENARIO", optionalBlock("scenario", scenario),
                 "QUESTION", removeInputTags(question),
                 "QUESTION_VALUES", optionalBlock("question_values", questionValues),
-                "USER_VALUES", optionalBlock("user_values", userValues),
+                "USER_VALUES", userValues == null ? "" : removeInputTags(userValues),
                 "CREATOR_RATIONALE", removeInputTags(creatorRationale),
                 "LEARNER_RATIONALE", removeInputTags(learnerRationale));
         return PROMPT_PLACEHOLDER_PATTERN.matcher(promptTemplate.user())
