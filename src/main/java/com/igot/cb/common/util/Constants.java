@@ -1406,7 +1406,6 @@ public class Constants {
     public static final String QUESTION_VALUES = "questionValues";
     public static final String USER_VALUES = "userValues";
     public static final String OPEN_TEXT = "open-text";
-    public static final String AI_UNAUTHORIZED = "UNAUTHORIZED";
     public static final String INVALID_INPUT = "INVALID_INPUT";
     public static final String LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED";
     public static final String LLM_ERROR = "LLM_ERROR";

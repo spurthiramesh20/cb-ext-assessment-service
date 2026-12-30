@@ -17,7 +17,6 @@ import com.google.genai.types.Part;
 import com.google.genai.types.Schema;
 import com.google.genai.types.Type;
 import com.igot.cb.common.model.SBApiResponse;
-import com.igot.cb.common.util.AccessTokenValidator;
 import com.igot.cb.common.util.CbExtAssessmentServerProperties;
 import com.igot.cb.common.util.Constants;
 
@@ -64,7 +63,6 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
             Pattern.CASE_INSENSITIVE);
 
     private final ObjectMapper mapper;
-    private final AccessTokenValidator accessTokenValidator;
     private final CbExtAssessmentServerProperties serverProperties;
 
     private Client geminiClient;
@@ -72,10 +70,8 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
     // Parameter name -> its definition and score levels
     private Map<String, String> parameterDefinitions;
 
-    public AIAssessmentEvaluationServiceImpl(ObjectMapper mapper, AccessTokenValidator accessTokenValidator,
-                                             CbExtAssessmentServerProperties serverProperties) {
+    public AIAssessmentEvaluationServiceImpl(ObjectMapper mapper, CbExtAssessmentServerProperties serverProperties) {
         this.mapper = mapper;
-        this.accessTokenValidator = accessTokenValidator;
         this.serverProperties = serverProperties;
     }
 
@@ -96,32 +92,33 @@ public class AIAssessmentEvaluationServiceImpl implements AIAssessmentEvaluation
         }
     }
 
-    /** Checks the token, evaluates the answer and wraps the result or the error in the response. */
+    /** Evaluates the answer and wraps the result or the error in the response. */
     @Override
-    public SBApiResponse evaluateAssessmentAnswer(Map<String, Object> requestBody, String authUserToken) {
+    public SBApiResponse evaluateAssessmentAnswer(Map<String, Object> requestBody) {
         SBApiResponse response = createDefaultResponse(Constants.API_AI_ASSESSMENT_EVALUATE);
         try {
-            validateAuthToken(authUserToken);
             response.setResult(evaluateByQuestionType(requestBody));
         } catch (EvaluationException e) {
             logger.warn("AI evaluation failed. questionType: {}, errorType: {}, message: {}",
                     requestBody.get(Constants.AI_QUESTION_TYPE), e.errorType, e.getMessage());
             // caller errors are returned as they are, Gemini errors as a generic unavailable message
-            boolean clientError = Constants.AI_UNAUTHORIZED.equals(e.errorType) || Constants.INVALID_INPUT.equals(e.errorType);
+            boolean clientError = Constants.INVALID_INPUT.equals(e.errorType);
             HttpStatus status = clientError ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY;
             String message = clientError ? e.getMessage() : "AI evaluation service is unavailable";
             setError(response, e.errorType, message, status);
+            addQuestionId(response, requestBody);
         } catch (Exception e) {
             logger.error("AI evaluation failed unexpectedly. questionType: {}", requestBody.get(Constants.AI_QUESTION_TYPE), e);
             setError(response, Constants.UNEXPECTED_ERROR, "AI evaluation failed", HttpStatus.INTERNAL_SERVER_ERROR);
+            addQuestionId(response, requestBody);
         }
         return response;
     }
 
-    /** Rejects the request when the token does not belong to a user. */
-    private void validateAuthToken(String authUserToken) {
-        if (StringUtils.isBlank(accessTokenValidator.fetchUserIdFromAccessToken(authUserToken))) {
-            throw new EvaluationException(Constants.AI_UNAUTHORIZED, Constants.USER_ID_DOESNT_EXIST);
+    /** Puts the question id on a failed response, so the caller can match it to its request. */
+    private void addQuestionId(SBApiResponse response, Map<String, Object> requestBody) {
+        if (requestBody.get(Constants.Q_UUID) instanceof String qUuid && !qUuid.isBlank()) {
+            response.getResult().put(Constants.AI_OUTPUT_Q_UUID, qUuid.strip());
         }
     }
 

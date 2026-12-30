@@ -1,7 +1,6 @@
 package com.igot.cb.assessment.controller;
 
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.igot.cb.common.model.SBApiResponse;
@@ -25,9 +24,8 @@ public class AIAssessmentEvaluationController {
     }
 
     @PostMapping("/v1/evaluate")
-    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@RequestBody Map<String, Object> requestBody,
-            @RequestHeader("x-authenticated-user-token") String authUserToken) {
-        SBApiResponse response = aiAssessmentEvaluationService.evaluateAssessmentAnswer(requestBody, authUserToken);
+    public ResponseEntity<SBApiResponse> evaluateAssessmentAnswer(@RequestBody Map<String, Object> requestBody) {
+        SBApiResponse response = aiAssessmentEvaluationService.evaluateAssessmentAnswer(requestBody);
         return new ResponseEntity<>(response, response.getResponseCode());
     }
 }

@@ -6,5 +6,5 @@ import java.util.Map;
 
 public interface AIAssessmentEvaluationService {
 
-    SBApiResponse evaluateAssessmentAnswer(Map<String, Object> requestBody, String authUserToken);
+    SBApiResponse evaluateAssessmentAnswer(Map<String, Object> requestBody);
 }
